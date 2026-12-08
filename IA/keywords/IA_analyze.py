@@ -4,13 +4,15 @@ from collections import Counter
 from math import ceil
 from pathlib import Path
 import shutil
+from typing import TYPE_CHECKING
 
-from transformers import PreTrainedModel, ProcessorMixin
+if TYPE_CHECKING:
+    from transformers import PreTrainedModel, ProcessorMixin
 
 from IA.keywords.analyze.analyze_batches import process_batches
 from IA.keywords.frames.extract_frames import compute_phash_from_frame, extract_segment_frames
 from IA.keywords.frames.frames_hash import SegmentFrameHash
-from IA.keywords.ia_models import AIContext
+from IA.keywords.ia_models import AIContext, CategoryMismatchError
 from IA.keywords.prep.prep_analyze import cleanup_temp, open_vid, release_cap
 from IA.keywords.utils.ai_result import AIOutputType, AIResult
 from IA.keywords.utils.analyze_torch_utils import (
@@ -23,11 +25,26 @@ from shared.executors.ffmpeg_utils import get_duration
 from shared.models.db_models import Segment
 from shared.models.exceptions import CutMindError, ErrCode, get_step_ctx
 from shared.models.timer_manager import Timer
-from shared.utils.config import BATCH_FRAMES_DIR_SC
+from shared.utils.config import BATCH_FRAMES_DIR_SC, PROMPTS
 from shared.utils.logger import LoggerProtocol, ensure_logger
 from shared.utils.safe_segments import safe_segments
+from shared.utils.settings import get_settings
 
 KeywordsBatches = list[AIResult]
+
+
+def build_category_prompt(category: str, specialized_prompts: dict[str, str], *, forced: bool = False) -> str:
+    if forced:
+        instructions = specialized_prompts.get(
+            "CATEGORY_FORCED_PROMPT",
+            "Use {expected_category} as the fixed category for this segment. "
+            "Follow the specialized instructions and extract only keywords supported by the images. "
+            "Return JSON with description, category, and keywords.",
+        )
+    else:
+        instructions = specialized_prompts["CATEGORY_VALIDATION_PROMPT"]
+    instructions = instructions.replace("{expected_category}", category)
+    return f"{instructions}\n\n# SPECIALIZED KEYWORD EXTRACTION\n\n{specialized_prompts[category]}"
 
 
 # ===========================================================
@@ -47,7 +64,7 @@ def analyze_IA(
     fps_extract: float = 1.0,
     force: bool = False,
     logger: LoggerProtocol | None = None,
-) -> tuple[str, str | None, list[str], float | None, float | None, list[SegmentFrameHash]]:
+) -> tuple[str, str | None, list[str], float | None, float | None, list[SegmentFrameHash], bool | None]:
     """
     Extrait des frames pour chaque segment et génère les mots-clés IA.
 
@@ -76,12 +93,13 @@ def analyze_IA(
 
         cap, video_name = open_vid(seg.output_path)
 
-        free_vram_gb, total_vram_gb = vram_gpu()
-        logger.debug(
-            f"🧮 VRAM libre : {free_vram_gb:.2f} Go / {total_vram_gb:.2f} Go total | "
-            f"Précision : {model_precision} | Modèle : {model_name} | "
-            f"→ Batch recommandé = {batch_size}"
-        )
+        if get_settings().generate_keywords.backend == "transformers":
+            free_vram_gb, total_vram_gb = vram_gpu()
+            logger.debug(
+                f"🧮 VRAM libre : {free_vram_gb:.2f} Go / {total_vram_gb:.2f} Go total | "
+                f"Précision : {model_precision} | Modèle : {model_name} | "
+                f"→ Batch recommandé = {batch_size}"
+            )
 
         start: float = 0.0
         if seg.duration is None:
@@ -104,10 +122,11 @@ def analyze_IA(
 
         frame_paths_paths = [Path(p) for p in frame_paths]
 
+        frame_hashes: list[SegmentFrameHash] = []
         for idx, frame_path in enumerate(frame_paths_paths):
             hash_bytes = compute_phash_from_frame(frame_path)
 
-            seg.hashes.append(
+            frame_hashes.append(
                 SegmentFrameHash(
                     segment_id=seg.id,
                     frame_index=idx,
@@ -127,18 +146,21 @@ def analyze_IA(
         logger.debug(f"🎬 Analyse segment {seg.id} ({start:.2f}s → {end:.2f}s) : {len(frame_paths)} frames extraites.")
 
         with Timer(f"Traitement Keywords : {seg.id}", logger):
-            context = run_ai_pipeline_v25(
-                video_name=video_name,
-                start=start,
-                end=end,
-                frame_paths=frame_paths,
-                categ=seg.category,
-                batch_size=batch_size,
-                processor=processor,
-                model=model,
-                analyzetype=analyzetype,
-                logger=logger,
-            )
+            try:
+                context = run_ai_pipeline_v25(
+                    video_name=video_name,
+                    start=start,
+                    end=end,
+                    frame_paths=frame_paths,
+                    categ=seg.category,
+                    batch_size=batch_size,
+                    processor=processor,
+                    model=model,
+                    analyzetype=analyzetype,
+                    logger=logger,
+                )
+            finally:
+                release_cap(cap)
 
         # --- DESCRIPTION ---
         if force:
@@ -186,12 +208,21 @@ def analyze_IA(
         logger.debug(f"💾 Session mise à jour (segment {seg.id})")
         # logger.debug(f"session : {session}")
 
-        release_cap(cap)
-        free, total = vram_gpu()
-        logger.debug(f"📊 VRAM avant release : {free:.2f} Go / {total:.2f} Go")
+        if get_settings().generate_keywords.backend == "transformers":
+            free, total = vram_gpu()
+            logger.debug(f"📊 VRAM avant release : {free:.2f} Go / {total:.2f} Go")
 
+        seg.hashes.extend(frame_hashes)
         logger.debug("✅ Analyse complète terminée.")
-        return seg.description, seg.category, seg.keywords, seg.quality_score, seg.rating, seg.hashes
+        return (
+            seg.description,
+            seg.category,
+            seg.keywords,
+            seg.quality_score,
+            seg.rating,
+            seg.hashes,
+            context.category_match,
+        )
     except CutMindError as err:
         raise err.with_context(get_step_ctx({"segment_id": seg.id})) from err
     except Exception as exc:
@@ -215,6 +246,7 @@ def run_prompt_on_batches(
     system_prompt: str,
     output_type: AIOutputType,
     logger: LoggerProtocol,
+    prompt_text: str | None = None,
 ) -> KeywordsBatches:
     all_batches: KeywordsBatches = []
 
@@ -268,6 +300,7 @@ def run_prompt_on_batches(
             processor=processor,
             model=model,
             prompt_name=prompt_name,
+            prompt_text=prompt_text,
             system_prompt=system_prompt,
             output_type=output_type,
             logger=logger,
@@ -277,13 +310,14 @@ def run_prompt_on_batches(
         free, total = vram_gpu()
         logger.debug(f"📊 VRAM avant release cache only : {free:.2f} Go / {total:.2f} Go")
         release_gpu_memory(logger=logger)
-        free, total = vram_gpu()
-        logger.debug(f"🧹 all_batches : {all_batches}")
-        logger.debug(
-            "🧹 VRAM nettoyée ('cache_only') → VRAM libre : %.2f Go / %.2f Go",
-            free,
-            total,
-        )
+        if get_settings().generate_keywords.backend == "transformers":
+            free, total = vram_gpu()
+            logger.debug(f"🧹 all_batches : {all_batches}")
+            logger.debug(
+                "🧹 VRAM nettoyée ('cache_only') → VRAM libre : %.2f Go / %.2f Go",
+                free,
+                total,
+            )
         # delete_frames(batch_dir)
 
     return all_batches
@@ -331,15 +365,26 @@ def merge_dual_ratings(batches: list[AIResult]) -> tuple[float | None, float | N
     return quality_avg, interest_avg
 
 
-def merge_keywords(batches: list[AIResult]) -> list[str]:
-    keywords: set[str] = set()
+def merge_keywords(batches: list[AIResult], logger: LoggerProtocol | None = None) -> list[str]:
+    from IA.keywords.utils.analyze_utils import merge_keywords_across_batches
+    from IA.keywords.utils.keyword_normalizer import KeywordNormalizer
 
-    for batch in batches:
-        batch_keywords = batch.get("keywords")
-        if batch_keywords:
-            keywords.update(batch_keywords)
-
-    return sorted(keywords)
+    if not any(batch.get("keywords") for batch in batches):
+        return []
+    settings = get_settings().keyword_normalizer
+    normalizer = KeywordNormalizer(
+        model_name=settings.model_name_key,
+        threshold=settings.similarity_threshold,
+        mode=settings.mode,
+        logger=logger,
+    )
+    _, keywords = merge_keywords_across_batches(
+        batches,
+        normalizer=normalizer,
+        logger=logger,
+        min_batch_occurrences=settings.min_batch_occurrences,
+    )
+    return keywords
 
 
 def run_ai_pipeline_v25(
@@ -402,6 +447,14 @@ def run_ai_pipeline_v25(
             # ===== PASSAGE 2 : keywords guidés =====
             logger.debug("🧠 IA Pass 2 — Keywords guidés : %s", context.category)
 
+            forced_category = categ is not None
+            prompt_text = build_category_prompt(context.category, PROMPTS, forced=forced_category)
+            output_type = AIOutputType.FORCED_CATEGORY_KEYWORDS if forced_category else AIOutputType.KEYWORD_ANALYSIS
+            logger.debug(
+                "IA Pass 2 — début du prompt envoyé (200 caractères max) : %r",
+                prompt_text[:200],
+            )
+
             pass2_batches = run_prompt_on_batches(
                 video_name=video_name,
                 start=start,
@@ -410,13 +463,29 @@ def run_ai_pipeline_v25(
                 batch_size=batch_size,
                 processor=processor,
                 model=model,
-                output_type=AIOutputType.SCENE_ANALYSIS,
+                output_type=output_type,
                 prompt_name=context.category,
+                prompt_text=prompt_text,
                 system_prompt="system_keywords",
                 logger=logger,
             )
+            if not forced_category:
+                for batch_number, batch in enumerate(pass2_batches, start=1):
+                    category_match = batch.get("category_match")
+                    logger.debug(
+                        "IA Pass 2 — lot %d/%d : category_match=%s",
+                        batch_number,
+                        len(pass2_batches),
+                        "absent ou invalide" if category_match is None else str(category_match).lower(),
+                    )
+                    if category_match is False:
+                        raise CategoryMismatchError(context.category, batch_number)
+
+                if pass2_batches and all(batch.get("category_match") is True for batch in pass2_batches):
+                    context.category_match = True
+
             context.description = merge_description(pass2_batches) or ""
-            context.keywords = merge_keywords(pass2_batches)
+            context.keywords = merge_keywords(pass2_batches, logger=logger)
             for i, batch in enumerate(pass2_batches):
                 logger.debug(
                     "🧪 Batch %d → description=%s | keywords=%s",

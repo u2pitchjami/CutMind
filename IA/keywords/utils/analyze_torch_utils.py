@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 import gc
+from importlib.util import find_spec
 import time
+from typing import TYPE_CHECKING
 
-import torch
-from transformers import PreTrainedModel, ProcessorMixin
+if TYPE_CHECKING:
+    import torch
+    from transformers import PreTrainedModel, ProcessorMixin
 
 from shared.models.exceptions import CutMindError, ErrCode, get_step_ctx
 from shared.utils.logger import LoggerProtocol, ensure_logger
@@ -24,13 +27,18 @@ class ModelManager:
         self.processor = None
 
         gc.collect()
-        torch.cuda.empty_cache()
+        if find_spec("torch") is not None:
+            import torch
+
+            torch.cuda.empty_cache()
 
 
 def get_model_precision(model: torch.nn.Module) -> str:
     """
     Détecte automatiquement la précision du modèle (4bit ou floatX).
     """
+    import torch
+
     for module in model.modules():
         class_name = module.__class__.__name__.lower()
         if "4bit" in class_name or "bnb" in class_name:
@@ -52,6 +60,10 @@ def vram_gpu() -> tuple[float, float]:
     """
     Retourne la (VRAM libre, VRAM totale) en Go et logge l'état.
     """
+    if find_spec("torch") is None:
+        return 0.0, 0.0
+    import torch
+
     if not torch.cuda.is_available():
         return 0.0, 0.0
     free_bytes, total_bytes = torch.cuda.mem_get_info()
@@ -65,6 +77,9 @@ def release_gpu_memory(
 ) -> None:
     """Release unused CUDA cache after model references were dropped."""
     logger = ensure_logger(logger, __name__)
+    if find_spec("torch") is None:
+        return
+    import torch
 
     try:
         gc.collect()
@@ -111,6 +126,10 @@ def auto_clean_gpu(max_wait_sec: int = 30, logger: LoggerProtocol | None = None)
     Nettoie la VRAM GPU et synchronise CUDA.
     """
     logger = ensure_logger(logger, __name__)
+    if find_spec("torch") is None:
+        return
+    import torch
+
     waited = 0
     while not torch.cuda.is_available():
         if waited >= max_wait_sec:
@@ -138,6 +157,8 @@ def auto_clean_gpu(max_wait_sec: int = 30, logger: LoggerProtocol | None = None)
 
 def wait_for_vram_stable(target_free_gb: float, timeout: int = 30, logger: LoggerProtocol | None = None) -> None:
     logger = ensure_logger(logger, __name__)
+    import torch
+
     start = time.time()
     while time.time() - start < timeout:
         free, _ = torch.cuda.mem_get_info()

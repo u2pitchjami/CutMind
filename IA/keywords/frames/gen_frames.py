@@ -9,6 +9,7 @@ import numpy as np
 from PIL import Image
 import torch
 
+from IA.keywords.frames.batch_frames import sorted_batch_frames
 from shared.models.exceptions import CutMindError, ErrCode, get_step_ctx
 from shared.utils.config import MULTIPLE_FRAMES_DIR_SC
 
@@ -22,8 +23,7 @@ def load_frames_as_tensor(
     """
     Charge les frames d’un segment vidéo et les empile en un batch tensor [N, 3, H, W].
     """
-    segment_dir = Path(frames_dir)
-    files = sorted(segment_dir.glob(f"{segment_id}_*.jpg"))
+    files = sorted_batch_frames(Path(frames_dir), segment_id)
 
     if not files:
         raise CutMindError(

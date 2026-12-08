@@ -191,3 +191,32 @@ La réponse tronquée reste rejetée. Si le fichier ne peut pas être écrit,
 l'erreur initiale reste signalée avec un avertissement dans les logs.
 Les réponses réussies ne créent pas de fichier de diagnostic. Ces fichiers
 ne sont pas purgés automatiquement par ce mécanisme.
+
+## Fusion des mots-clés des batchs
+
+Chaque batch est normalisé séparément avant de compter les mots-clés. Un même
+mot-clé ne compte qu'une fois par batch, même si plusieurs variantes du batch
+sont normalisées vers le même mot. À partir de deux batchs, seuls les mots-clés
+présents dans au moins deux batchs sont conservés. Avec un seul batch, tous ses
+mots-clés normalisés sont conservés. Le comportement est commun aux backends.
+
+Le seuil peut être configuré dans `smartcut.yaml` :
+
+```yaml
+keyword_normalizer:
+  # Ajouter à la section existante.
+  min_batch_occurrences: 2
+```
+
+Ou dans le `.env`, prioritaire :
+
+```dotenv
+KEYWORD_MIN_BATCH_OCCURRENCES=2
+```
+
+La valeur `1` rétablit l'union des mots-clés normalisés. Avec deux batchs et un
+seuil de `2`, seuls les mots-clés communs sont conservés. Si aucun mot-clé
+n'atteint le seuil, la liste reste vide : aucun retour aux mots-clés isolés.
+Les éléments visibles brièvement peuvent donc être écartés. Les logs DEBUG
+indiquent le nombre de batchs, le seuil, les occurrences et les mots conservés.
+La taille des batchs et la fusion des descriptions/notes ne sont pas modifiées.

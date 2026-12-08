@@ -11,6 +11,7 @@ pillow
 pydantic
 pymediainfo
 PyMySQL
+PyYAML
 python-dotenv
 qwen-vl-utils
 qwen-vl-utils[decord]

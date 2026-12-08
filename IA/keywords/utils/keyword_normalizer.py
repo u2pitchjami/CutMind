@@ -32,6 +32,9 @@ class KeywordNormalizer:
         self.embedding_client = OllamaEmbeddingClient(settings) if settings.backend == "ollama" else None
         self.model = None
         if self.embedding_client is None:
+            from IA.keywords.utils.optional_dependencies import require_transformers
+
+            require_transformers(embeddings=True)
             from sentence_transformers import SentenceTransformer
 
             self.model = SentenceTransformer(model_name)

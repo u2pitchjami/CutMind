@@ -6,6 +6,7 @@ paramètres que le node ComfyUI.
 from __future__ import annotations
 
 import json
+from typing import cast
 
 from IA.keywords.utils.ai_result import AIOutputType, AIResult
 from shared.models.exceptions import CutMindError, ErrCode, get_step_ctx
@@ -34,13 +35,44 @@ def parse_json_ai_output(
 
         result: AIResult = {}
 
-        if output_type == AIOutputType.SCENE_ANALYSIS:
+        if output_type in (
+            AIOutputType.SCENE_ANALYSIS,
+            AIOutputType.KEYWORD_ANALYSIS,
+            AIOutputType.FORCED_CATEGORY_KEYWORDS,
+        ):
             description = data.get("description")
             if isinstance(description, str) and description.strip():
                 result["description"] = description.strip()
             category = data.get("category")
             if "category" in data:
                 result["category"] = normalize_category(category)
+
+            evidence = data.get("evidence")
+            if output_type == AIOutputType.SCENE_ANALYSIS and isinstance(evidence, dict):
+                evidence_type = evidence.get("evidence_type")
+                observations = evidence.get("observations")
+                alternatives = evidence.get("alternative_categories")
+                uncertainties = evidence.get("uncertainties")
+                if isinstance(evidence_type, str) and all(
+                    isinstance(values, list) and all(isinstance(value, str) for value in values)
+                    for values in (observations, alternatives, uncertainties)
+                ):
+                    result["evidence"] = {
+                        "observations": cast(list[str], observations),
+                        "evidence_type": evidence_type,
+                        "alternative_categories": cast(list[str], alternatives),
+                        "uncertainties": cast(list[str], uncertainties),
+                    }
+
+            category_match = data.get("category_match")
+            if output_type == AIOutputType.KEYWORD_ANALYSIS and not isinstance(category_match, bool):
+                raise CutMindError(
+                    "Réponse mots-clés : category_match doit être un booléen JSON.",
+                    code=ErrCode.IAERROR,
+                    ctx=get_step_ctx(),
+                )
+            if output_type != AIOutputType.FORCED_CATEGORY_KEYWORDS and isinstance(category_match, bool):
+                result["category_match"] = category_match
 
             keywords = data.get("keywords")
             if isinstance(keywords, list):

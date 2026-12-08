@@ -1,8 +1,8 @@
 # ============================================================
-# 🐳 ComfyUI Router Dockerfile — version stable CUDA + FFmpeg
+# 🐳 CutMind Dockerfile — Ollama + CUDA + FFmpeg
 # ============================================================
 
-# ---- 1️⃣ Base : Ubuntu + CUDA 12.4 runtime ----
+# ---- 1️⃣ Base : Ubuntu 24.04 + CUDA 13.1 runtime ----
 FROM nvidia/cuda:13.1.2-cudnn-runtime-ubuntu24.04
 
 
@@ -40,8 +40,14 @@ ENV PIP_BREAK_SYSTEM_PACKAGES=1
 #RUN python3 -m pip install --upgrade pip setuptools wheel
 
 # ---- 5️⃣ Installation des dépendances Python ----
-COPY requirements.txt .
-RUN pip install --no-cache-dir -r requirements.txt
+ARG REQUIREMENTS_FILE=requirements-ollama.txt
+COPY ${REQUIREMENTS_FILE} /tmp/requirements.txt
+RUN pip install --no-cache-dir -r /tmp/requirements.txt
+
+ARG IA_BACKEND=ollama
+ENV KEYWORDS_BACKEND=${IA_BACKEND} \
+    KEYWORD_NORMALIZER_BACKEND=${IA_BACKEND} \
+    CONFIDENCE_BACKEND=${IA_BACKEND}
 COPY entrypoint.sh /usr/local/bin/entrypoint.sh
 RUN chmod +x /usr/local/bin/entrypoint.sh
 # ---- 6️⃣ Copie du code source ----

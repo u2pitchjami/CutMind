@@ -3,6 +3,14 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from IA.keywords.utils.ai_result import AIOutputType
+from shared.models.exceptions import CutMindError, ErrCode
+
+
+class CategoryMismatchError(CutMindError):
+    def __init__(self, expected_category: str, batch_number: int) -> None:
+        self.expected_category = expected_category
+        message = f"Lot {batch_number} : catégorie attendue {expected_category!r} contredite au passage mots-clés."
+        super().__init__(message, code=ErrCode.IAERROR)
 
 
 @dataclass
@@ -44,6 +52,7 @@ class AIPass:
 class AIContext:
     description: str | None = None
     category: str | None = None
+    category_match: bool | None = None
     keywords: list[str] | None = None
     quality_rating: float | None = None
     interest_rating: float | None = None

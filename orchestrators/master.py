@@ -6,7 +6,13 @@ import time
 from orchestrators.csv_validation_loop import csv_validation_loop
 from orchestrators.cutmind_loop import cutmind_loop
 from orchestrators.cutmind_or.launcher import VideoFlowLauncherV2
-from orchestrators.smartcut_loop import back_to_imports, list_videos_and_dirs, process_smartcut_batch, smartcut_loop
+from orchestrators.smartcut_loop import (
+    back_to_imports,
+    create_import_queue,
+    list_videos_and_dirs,
+    process_smartcut_batch,
+    smartcut_loop,
+)
 from shared.models.exceptions import CutMindError
 from shared.utils.config import (
     IMPORT_DIR_SC,
@@ -77,6 +83,7 @@ def run_master_test(logger: LoggerProtocol | None = None) -> None:
     SMARTCUT_BATCH = settings.smartcut.batch_size
     SCAN_INTERVAL = settings.smartcut.scan_interval
     SMARTCUT_ENABLED = settings.router_orchestrator.smartcut
+    import_queue = create_import_queue(sc_logger) if SMARTCUT_ENABLED else None
     manual_csv_cut = Path(MANUAL_CSV_CUT_PATH)
     manual_csv_final = Path(MANUAL_CSV_PATH)
 
@@ -91,6 +98,7 @@ def run_master_test(logger: LoggerProtocol | None = None) -> None:
         try:
             iteration += 1
             log_iteration_start(logger, iteration)
+            blocked_name = import_queue.run_if_due() if import_queue else None
             # ----------------------------------------------------------
             # 1️⃣ Validation CUT (SmartCut)
             # ----------------------------------------------------------
@@ -119,10 +127,20 @@ def run_master_test(logger: LoggerProtocol | None = None) -> None:
                 logger.info("✅ CSV FINAL traité : %s", manual_csv_final)
                 continue
 
+            launcher = VideoFlowLauncherV2(logger=cm_logger)
+            if launcher:
+                logger.info("📂 Traitement CutMind: lancement du launcher")
+                # cm_logger.info("📂 Traitement CutMind: lancement du launcher")
+                if not launcher.run(limit=1):
+                    logger.warning("⏸️ Aucune étape CutMind exécutable actuellement")
+                else:
+                    logger.info("✅ Launcher démarré avec succès")
+                    continue
+
             if not SMARTCUT_ENABLED:
                 sc_logger.info("🚫 SmartCut est désactivé dans les settings. Loop inactive.")
             else:
-                videos, dirs = list_videos_and_dirs(IMPORT_DIR_SC)
+                videos, dirs = list_videos_and_dirs(IMPORT_DIR_SC, blocked_name=blocked_name)
                 pending = len(videos) + len(dirs)
                 if pending > 0:
                     logger.info("📂 Traitement SmartCut: %d éléments à traiter", pending)
@@ -134,16 +152,6 @@ def run_master_test(logger: LoggerProtocol | None = None) -> None:
                         logger=sc_logger,
                     )
                     logger.info("✅ SmartCut batch traité")
-                    continue
-
-            launcher = VideoFlowLauncherV2(logger=cm_logger)
-            if launcher:
-                logger.info("📂 Traitement CutMind: lancement du launcher")
-                # cm_logger.info("📂 Traitement CutMind: lancement du launcher")
-                if not launcher.run(limit=1):
-                    logger.warning("⏸️ Aucune vidéo active à orchestrer")
-                else:
-                    logger.info("✅ Launcher démarré avec succès")
                     continue
 
         except CutMindError:

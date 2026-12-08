@@ -6,7 +6,7 @@ Doit être initialisé UNE seule fois via init_settings(config) dans main().
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import math
 import os
 from typing import Any
@@ -28,6 +28,28 @@ class SmartcutCoreSettings:
     threshold_step: int
     min_duration: float
     max_duration: float
+    import_queue_ratio: float = 0.5
+    import_queue_start_hour: int = 6
+    import_queue_min_free_gb: float = 80
+    validation_cut_auto: bool = False
+
+    def __post_init__(self) -> None:
+        ratio = self.import_queue_ratio
+        if isinstance(ratio, bool) or not isinstance(ratio, int | float) or not 0 < ratio < 1:
+            raise ValueError("smartcut.import_queue_ratio doit être strictement compris entre 0 et 1")
+        hour = self.import_queue_start_hour
+        if type(hour) is not int or not 0 <= hour <= 23:
+            raise ValueError("smartcut.import_queue_start_hour doit être un entier de 0 à 23")
+        reserve = self.import_queue_min_free_gb
+        if (
+            isinstance(reserve, bool)
+            or not isinstance(reserve, int | float)
+            or not math.isfinite(reserve)
+            or reserve < 0
+        ):
+            raise ValueError("smartcut.import_queue_min_free_gb doit être un nombre positif ou nul")
+        if not isinstance(self.validation_cut_auto, bool):
+            raise ValueError("smartcut.validation_cut_auto doit être un booléen YAML")
 
 
 @dataclass
@@ -153,7 +175,12 @@ class KeywordNormalizerSettings:
     ollama_timeout: float = 180.0
     ollama_keep_alive: str = "1m"
 
+    min_batch_occurrences: int = 2
+
     def __post_init__(self) -> None:
+        self.min_batch_occurrences = int(os.getenv("KEYWORD_MIN_BATCH_OCCURRENCES", str(self.min_batch_occurrences)))
+        if self.min_batch_occurrences < 1:
+            raise ValueError("KEYWORD_MIN_BATCH_OCCURRENCES doit être supérieur ou égal à 1.")
         self.backend = os.getenv("KEYWORD_NORMALIZER_BACKEND", self.backend).strip().lower()
         self.ollama_base_url = (
             os.getenv("KEYWORD_NORMALIZER_OLLAMA_BASE_URL", os.getenv("OLLAMA_BASE_URL", self.ollama_base_url))
@@ -223,11 +250,9 @@ class OrchestratorSettings:
     confidence: bool
     validation: bool
     final_check: bool
-
-
-@dataclass
-class OptimalBatchSizeSettings:
-    min_size: int
+    excluded_pipeline_targets: list[str] = field(
+        default_factory=lambda: ["CUT_VALIDATION", "VALIDATION", "IA_error", "ERROR"]
+    )
 
 
 @dataclass
@@ -260,13 +285,6 @@ class InterpolationSettings:
     method_high_fps: str
 
 
-@dataclass
-class WaitOutputSettings:
-    stable_time: int
-    check_interval: int
-    timeout: int
-
-
 # ==========================================================
 #            CUTMIND — DATACLASSES
 # ==========================================================
@@ -287,14 +305,8 @@ class Settings:
     analyse_confidence: AnalyseConfidenceSettings
 
     router_orchestrator: OrchestratorSettings
-    router_optimal_batch_size: OptimalBatchSizeSettings
     router_processor: ProcessorSettings
     router_interpolation: InterpolationSettings
-    router_wait_output: WaitOutputSettings
-
-    # IMPORTANT :
-    # adaptive_batch reste un dict car le code actuel utilise .get() et accès dynamiques
-    adaptive_batch: dict[str, Any]
 
 
 SETTINGS: Settings | None = None
@@ -312,7 +324,6 @@ def init_settings(config: Any) -> None:
     global SETTINGS
 
     sc = config.smartcut
-    rt = config.comfyui_router
     er = config.enhancer_router
 
     SETTINGS = Settings(
@@ -326,6 +337,10 @@ def init_settings(config: Any) -> None:
             threshold_step=sc["smartcut"]["threshold_step"],
             min_duration=sc["smartcut"]["min_duration"],
             max_duration=sc["smartcut"]["max_duration"],
+            import_queue_ratio=sc["smartcut"].get("import_queue_ratio", 0.5),
+            import_queue_start_hour=sc["smartcut"].get("import_queue_start_hour", 6),
+            import_queue_min_free_gb=sc["smartcut"].get("import_queue_min_free_gb", 80),
+            validation_cut_auto=sc["smartcut"].get("validation_cut_auto", False),
         ),
         ffsmartcut=FFSmartcutSettings(**sc["ffsmartcut"]),
         analyse_segment=AnalyseSegmentSettings(
@@ -354,12 +369,14 @@ def init_settings(config: Any) -> None:
             confidence=er["orchestrator"]["confidence"],
             validation=er["orchestrator"]["validation"],
             final_check=er["orchestrator"]["final_check"],
+            **(
+                {"excluded_pipeline_targets": er["orchestrator"]["excluded_pipeline_targets"]}
+                if "excluded_pipeline_targets" in er["orchestrator"]
+                else {}
+            ),
         ),
-        router_optimal_batch_size=OptimalBatchSizeSettings(min_size=rt["optimal_batch_size"]["min_size"]),
         router_processor=ProcessorSettings(**er["processor"]),
         router_interpolation=InterpolationSettings(**er["interpolation"]),
-        router_wait_output=WaitOutputSettings(**rt["wait_for_output"]),
-        adaptive_batch=rt["adaptive_batch"],  # ← laissé en dict volontairement
     )
 
 

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from datetime import datetime
+from pathlib import Path
 
 from check.check_segments import CheckSegments
 from check.check_status import compute_video_status
@@ -10,8 +11,9 @@ from db.repository import CutMindRepository
 from IA.ia_worker_process import run_ia_for_video
 from shared.models.db_models import Segment, Video
 from shared.models.exceptions import CutMindError, ErrCode
-from shared.services.file_mover import CUTMIND_BASEDIR, FileMover, sanitize
+from shared.services.file_mover import FileMover, sanitize
 from shared.status_orchestrator.statuses import SegmentStatus
+from shared.utils.config import CUTMIND_BASEDIR, CUTMIND_PENDING_VALIDATION_DIR, OUTPUT_DIR_SC, POST_CUT_DIR_SC
 from shared.utils.logger import LoggerProtocol, ensure_logger
 from shared.utils.settings import get_settings
 from validation.main_validation import validation
@@ -56,7 +58,14 @@ class CutMindOrchestratorV2:
         # 4️⃣ Validation finale
         self._maybe_run_validation(video)
 
-        # 4️⃣ Validation finale
+        if CUTMIND_PENDING_VALIDATION_DIR is not None:
+            self._maybe_run_move(
+                video,
+                destination_root=CUTMIND_PENDING_VALIDATION_DIR,
+                target=SegmentStatus.PENDING_CHECK_VALIDATION,
+                source_roots=(OUTPUT_DIR_SC, POST_CUT_DIR_SC),
+            )
+
         self._maybe_run_final_check(video)
 
         # 5️⃣ Move post-cut
@@ -87,7 +96,14 @@ class CutMindOrchestratorV2:
     # Move post-cut
     # ------------------------------------------------------------------
 
-    def _maybe_run_move(self, video: Video) -> None:
+    def _maybe_run_move(
+        self,
+        video: Video,
+        *,
+        destination_root: Path = CUTMIND_BASEDIR,
+        target: str = SegmentStatus.TO_MOVE,
+        source_roots: tuple[Path, ...] = (),
+    ) -> None:
         settings = get_settings()
         MOVE_ENABLED = settings.router_orchestrator.move_post_cut
         if not MOVE_ENABLED:
@@ -96,46 +112,50 @@ class CutMindOrchestratorV2:
         if not video.id:
             raise CutMindError("❌ Erreur fichier prédit manquant pour le déplacement post-cut.", code=ErrCode.NOFILE)
         vid, vid_seg = self._reload_video_and_segments(video)
-        segments = [s for s in vid_seg if s.pipeline_target == SegmentStatus.TO_MOVE]
-        self.logger.debug("🔍 Segments à déplacer post-cut : %s", [s.id for s in segments])
+        segments = [s for s in vid_seg if s.pipeline_target == target]
+        if source_roots:
+            roots = tuple(root.resolve() for root in source_roots)
+            segments = [
+                seg
+                for seg in segments
+                if seg.output_path and any(Path(seg.output_path).resolve().is_relative_to(root) for root in roots)
+            ]
         if not segments:
             return
 
-        self.logger.info(
-            "🎨 Move Post Cut (%s segments) pour video %s",
-            len(segments),
-            video.id,
-        )
-        # Plan des destinations (relatives)
+        final_move = target == SegmentStatus.TO_MOVE
+        action = "Move Base" if final_move else "Move Pending Validation"
         planned_targets = {}
-        safe_name = sanitize(video.name)
+        safe_name = sanitize(vid.name)
         for seg in segments:
-            if not seg.filename_predicted:
+            filename = seg.filename_predicted
+            if not final_move:
+                filename = Path(seg.output_path).name if seg.output_path else None
+            if not filename:
                 raise CutMindError(
                     "❌ Erreur fichier prédit manquant pour le déplacement post-cut.", code=ErrCode.NOFILE
                 )
-            dst_final = CUTMIND_BASEDIR / safe_name / seg.filename_predicted
-            dst_rel = dst_final
-            planned_targets[seg.uid] = dst_rel
+            planned_targets[seg.uid] = destination_root / safe_name / Path(filename).name
 
-        moved_ok = self.mover.move_video_files(vid, planned_targets)
-        self.logger.debug("🔍 Résultat du déplacement des fichiers : %s", moved_ok)
+        segments_by_uid = {seg.uid: seg for seg in segments}
 
-        if not moved_ok:
-            raise CutMindError(
-                "Échec déplacement fichiers post-cut",
-                code=ErrCode.FILE_ERROR,
-            )
-
-        # nettoyage
-        for seg in segments:
-            with processing_step(vid, seg, action="Move Base") as history:
-                status, message = evaluate_segment_move(str(planned_targets[seg.uid]), str(CUTMIND_BASEDIR))
-                history.status = status
-                history.message = message
-                seg.output_path = str(planned_targets[seg.uid])
-                seg.pipeline_target = None
+        def save_destination(uid: str, destination: Path) -> None:
+            seg = segments_by_uid[uid]
+            with processing_step(vid, seg, action=action) as history:
+                if final_move:
+                    history.status, history.message = evaluate_segment_move(str(destination), str(destination_root))
+                    seg.pipeline_target = None
+                else:
+                    history.status = "ok"
+                    history.message = "Fichier déplacé dans le dossier de validation manuelle"
+                seg.output_path = str(destination)
                 self.repo.update_segment_validation(seg)
+
+        self.logger.info("%s (%s segments) pour video %s", action, len(segments), video.id)
+        if not self.mover.move_video_files(
+            vid, planned_targets, destination_root=destination_root, on_moved=save_destination
+        ):
+            raise CutMindError("Échec déplacement fichiers post-cut", code=ErrCode.FILE_ERROR)
 
         self._recalc_video_status(video)
 

@@ -105,7 +105,7 @@ def evaluate_ia_output(segment: Segment) -> tuple[str, str]:
         [
             bool(segment.category),
             bool(segment.description and len(segment.description) > 30),
-            bool(segment.keywords and len(segment.keywords) >= 3),
+            bool(segment.keywords and len(segment.keywords) >= 2),
         ]
     )
     if score == 3:

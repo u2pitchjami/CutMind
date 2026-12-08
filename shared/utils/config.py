@@ -95,7 +95,11 @@ def load_prompts() -> dict[str, str]:
         if spec.loader is None:
             raise ImportError(f"Unable to load prompts from {PROMPT_PATH}")
         spec.loader.exec_module(module)
-        return getattr(module, "PROMPTS", {})
+        prompts = dict(getattr(module, "PROMPTS", {}))
+        for name in ("CATEGORY_VALIDATION_PROMPT", "CATEGORY_FORCED_PROMPT"):
+            if hasattr(module, name):
+                prompts[name] = getattr(module, name)
+        return prompts
     raise ImportError(f"Unable to load prompts from {PROMPT_PATH}")
 
 
@@ -147,6 +151,8 @@ CSV_ARCHIVE_PATH: Path = Path(get_str("CSV_ARCHIVE_PATH", ".csv_archive"))
 # SMARTCUT
 IMPORT_DIR_SC: Path = Path(get_path_required("IMPORT_DIR_SC"))
 WORK_DIR_SC: Path = Path(get_path_required("WORK_DIR_SC"))
+_import_queue_dir = get_str("CUTMIND_IMPORT_QUEUE_DIR").strip()
+CUTMIND_IMPORT_QUEUE_DIR = Path(_import_queue_dir) if _import_queue_dir else None
 TRASH_DIR_SC: Path = Path(get_str("TRASH_DIR_SC", ".trash"))
 ERROR_DIR_SC: Path = Path(get_str("ERROR_DIR_SC", ".error"))
 OUTPUT_DIR_SC: Path = Path(get_path_required("OUTPUT_DIR_SC"))
@@ -156,7 +162,6 @@ POST_CUT_DIR_SC: Path = Path(get_str("POST_CUT_DIR_SC", ".post_cut"))
 TMP_FRAMES_DIR_SC: Path = Path(get_str("TMP_FRAMES_DIR_SC", ".tmp_frames"))
 BATCH_FRAMES_DIR_SC: Path = Path(get_str("BATCH_FRAMES_DIR_SC", ".batches"))
 MULTIPLE_FRAMES_DIR_SC: Path = Path(get_str("MULTIPLE_FRAMES_DIR_SC", ".multiple"))
-PROMETHEUS_URL = get_required("PROMETHEUS_URL")
 
 KW_CACHE_FILE_SC = Path(get_str("KW_CACHE_FILE_SC"))
 KW_MAPPING_FILE_SC = Path(get_path_required("KW_MAPPING_FILE_SC"))
@@ -169,6 +174,8 @@ MIN_CONFIDENCE = get_float("MIN_CONFIDENCE", 0.6)
 
 # CUTMIND BASE
 CUTMIND_BASEDIR = Path(get_path_required("CUTMIND_BASEDIR"))
+_pending_validation_dir = get_str("CUTMIND_PENDING_VALIDATION_DIR").strip()
+CUTMIND_PENDING_VALIDATION_DIR = Path(_pending_validation_dir) if _pending_validation_dir else None
 
 # COMPIL
 TEMP_COMPIL = Path(get_str("TEMP_COMPIL", ".temp_compil"))

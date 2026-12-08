@@ -95,7 +95,7 @@ class OllamaTests(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.frame_dir = Path(self.temp.name)
-        for name, color in [("segment_02.jpg", "blue"), ("segment_01.jpg", "red"), ("other_01.jpg", "green")]:
+        for name, color in [("segment_100.jpg", "blue"), ("segment_99.jpg", "red"), ("other_01.jpg", "green")]:
             Image.new("RGB", (64, 48), color).save(self.frame_dir / name)
         with patch.dict(os.environ, {}, clear=True):
             self.settings = make_settings(backend="ollama", ollama_model="vision:test")
@@ -147,10 +147,54 @@ class OllamaTests(unittest.TestCase):
         self.assertEqual(len(images), 1)
         with Image.open(BytesIO(base64.b64decode(images[0]))) as image:
             self.assertEqual(image.size, (32, 24))
-            self.assertGreater(image.getpixel((0, 0))[0], 200)  # frame 01, rouge
+            self.assertGreater(image.getpixel((0, 0))[0], 200)  # frame 99, rouge
         self.assertEqual(payload["options"]["temperature"], 0)
         self.assertEqual(payload["options"]["num_ctx"], 16384)
-        self.assertEqual(payload["format"]["required"], ["description", "category", "keywords"])
+        self.assertEqual(payload["format"]["required"], ["description", "category"])
+
+    def test_explicit_prompt_text_is_sent_for_a_named_prompt(self) -> None:
+        self.generate(prompt_name="Chat", prompt_text="Validation Chat\n\nMots-clés pour chat")
+        message = self.post.call_args.kwargs["json"]["messages"][1]
+        self.assertEqual(message["content"], "Validation Chat\n\nMots-clés pour chat")
+
+    def test_scene_analysis_accepts_evidence_without_keywords(self) -> None:
+        evidence = {
+            "observations": ["Un chien est visible."],
+            "evidence_type": "directe",
+            "alternative_categories": [],
+            "uncertainties": [],
+        }
+        response = {"description": "Un animal.", "category": "Chien", "evidence": evidence}
+        self.set_response(response)
+        self.assertEqual(self.generate(), response)
+        schema = self.post.call_args.kwargs["json"]["format"]["properties"]["evidence"]
+        self.assertEqual(set(schema["required"]), set(evidence))
+
+    def test_forced_category_keywords_schema_omits_category_match(self) -> None:
+        result = self.generate(AIOutputType.FORCED_CATEGORY_KEYWORDS)
+        schema = self.post.call_args.kwargs["json"]["format"]
+        self.assertEqual(result["keywords"], ["lac"])
+        self.assertEqual(schema["required"], ["description", "category", "keywords"])
+        self.assertNotIn("category_match", schema["properties"])
+
+    def test_required_category_match(self) -> None:
+        for match in [True, False]:
+            with self.subTest(match=match):
+                self.set_response({**self.analysis, "category_match": match})
+                result = self.generate(AIOutputType.KEYWORD_ANALYSIS)
+                self.assertIs(result["category_match"], match)
+
+        schema = self.post.call_args.kwargs["json"]["format"]
+        self.assertEqual(schema["required"], ["description", "category", "keywords", "category_match"])
+        self.assertEqual(set(schema["properties"]), set(schema["required"]))
+        self.assertEqual(schema["properties"]["category_match"], {"type": "boolean"})
+
+    def test_invalid_or_missing_category_match(self) -> None:
+        for overrides in [{}, {"category_match": "false"}]:
+            with self.subTest(overrides=overrides):
+                self.set_response({**self.analysis, **overrides})
+                with self.assertRaisesRegex(CutMindError, "category_match"):
+                    self.generate(AIOutputType.KEYWORD_ANALYSIS)
 
     def test_batch_response_is_logged_at_debug(self) -> None:
         self.generate()

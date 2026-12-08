@@ -27,6 +27,9 @@ class ConfidenceExecutor:
         if self._model is not None:
             return self._model
 
+        from IA.keywords.utils.optional_dependencies import require_transformers
+
+        require_transformers(embeddings=True)
         try:
             from sentence_transformers import SentenceTransformer
             import torch
@@ -57,9 +60,9 @@ class ConfidenceExecutor:
             return 0.0
 
         try:
+            model = self._load()
             from sentence_transformers import util
 
-            model = self._load()
             text_kw = ", ".join(keywords)
 
             desc_emb = model.encode(description, convert_to_tensor=True)

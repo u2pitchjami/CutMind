@@ -61,3 +61,8 @@ Makefile
 # Scripts
 dev_scripts/
 
+
+# Environnements Python locaux
+.venv/
+venv/
+.pytest_cache/

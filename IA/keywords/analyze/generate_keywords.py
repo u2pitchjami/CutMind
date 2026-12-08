@@ -32,6 +32,8 @@ def generate_keywords_from_frames(
     prompt_name: str = "keywords",
     system_prompt: str = "system_keywords",
     logger: LoggerProtocol | None = None,
+    *,
+    prompt_text: str | None = None,
 ) -> AIResult:
     """
     Génération des mots-clés pour un batch de frames.
@@ -58,7 +60,7 @@ def generate_keywords_from_frames(
     CLEAN_UP_TOKENIZATION_SPACES = settings.generate_keywords.clean_up_tokenization_spaces
 
     SYSTEM_PROMPT = PROMPTS[system_prompt]
-    user_prompt = PROMPTS[prompt_name]
+    user_prompt = PROMPTS[prompt_name] if prompt_text is None else prompt_text
 
     content = []
 

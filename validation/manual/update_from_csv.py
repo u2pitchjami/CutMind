@@ -308,7 +308,8 @@ def _process_csv_row(
         )
 
         if (
-            has_category
+            action != "regen_ia"
+            and has_category
             and new_data["status"] == OrchestratorStatus.SEGMENT_CONFIDENCE_DONE
             and not (has_description or has_keywords_value or has_confidence)
         ):
@@ -322,6 +323,13 @@ def _process_csv_row(
                     "differences": "category",
                 }
             )
+
+        if action == "regen_ia":
+            new_data["pipeline_target"] = OrchestratorStatus.SEGMENT_TO_IA
+            new_data["status"] = segment.status
+            new_data["description"] = ""
+            new_data["keywords"] = []
+            new_data["confidence"] = 0.0
 
         # if has_category and has_description and has_keywords_value and has_confidence:
         #     new_data["pipeline_target"] = None
@@ -363,6 +371,8 @@ def _process_csv_row(
                     if action == "val"
                     else "Cut Validation OK"
                     if action == "ok"
+                    else "regen_ia"
+                    if action == "regen_ia"
                     else "updated"
                 ),
                 "differences": ", ".join(diffs),

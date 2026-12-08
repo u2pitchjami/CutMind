@@ -72,7 +72,11 @@ def lite_cut(directory_path: Path, logger: LoggerProtocol | None = None) -> None
                 # Étape 3️⃣ — Finalisation
                 logger.info("📊 Déplacement des fichiers")
                 relocate_and_rename_segments(session=vid, logger=logger)
-                vid.status = OrchestratorStatus.VIDEO_CUT_DONE
+                vid.status = (
+                    OrchestratorStatus.VIDEO_READY_FOR_ENHANCEMENT
+                    if any(seg.pipeline_target == OrchestratorStatus.SEGMENT_TO_ENHANCE for seg in vid.segments)
+                    else OrchestratorStatus.VIDEO_CUT_DONE
+                )
                 repo.update_video(vid)
                 logger.info("🏁 SmartCut-Lite terminé pour %s", directory_path)
 

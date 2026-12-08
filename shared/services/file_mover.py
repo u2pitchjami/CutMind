@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Callable
 import os
 from pathlib import Path
 import re
@@ -17,6 +18,7 @@ from shared.utils.config import (
     COLOR_RED,
     COLOR_RESET,
     CUTMIND_BASEDIR,
+    CUTMIND_PENDING_VALIDATION_DIR,
     OUTPUT_DIR_SC,
     POST_CUT_DIR_SC,
 )
@@ -44,6 +46,8 @@ CLEANABLE_ROOTS: tuple[Path, ...] = (
     POST_CUT_DIR_SC,
     CUTMIND_BASEDIR,
 )
+if CUTMIND_PENDING_VALIDATION_DIR is not None:
+    CLEANABLE_ROOTS += (CUTMIND_PENDING_VALIDATION_DIR,)
 
 
 class FileMover:
@@ -62,6 +66,9 @@ class FileMover:
         self,
         video: Video,
         planned_targets: dict[str, Path],
+        *,
+        destination_root: Path = CUTMIND_BASEDIR,
+        on_moved: Callable[[str, Path], None] | None = None,
     ) -> bool:
         """
         Déplace de manière atomique les fichiers segments planifiés pour une vidéo.
@@ -70,6 +77,7 @@ class FileMover:
 
         Si un fichier est déjà exactement à sa destination, aucune opération
         filesystem n'est effectuée et le segment est considéré comme traité.
+        Le callback éventuel est appelé avant la suppression de la source.
         """
         logger = ensure_logger(self.logger, __name__)
 
@@ -88,6 +96,7 @@ class FileMover:
 
         prepared: list[tuple[Path, Path, Path]] = []
         already_in_place = 0
+        uids_by_destination: dict[Path, str] = {}
 
         # Index des segments par UID pour accès O(1).
         segments_by_uid = {seg.uid: seg for seg in video.segments}
@@ -141,7 +150,7 @@ class FileMover:
 
                 src_abs = Path(seg.output_path).resolve()
 
-                dst_final = (CUTMIND_BASEDIR / safe_name / Path(dst_rel).name).resolve()
+                dst_final = (destination_root / safe_name / Path(dst_rel).name).resolve()
 
                 logger.debug(
                     "🔍 Segment %s → Source : %s",
@@ -154,6 +163,12 @@ class FileMover:
                     seg.uid,
                     dst_final,
                 )
+
+                if dst_final in uids_by_destination:
+                    raise CutMindError(
+                        f"Plusieurs segments ciblent le même fichier : {dst_final}", code=ErrCode.FILE_ERROR
+                    )
+                uids_by_destination[dst_final] = seg_uid
 
                 # --------------------------------------------------------------
                 # IMPORTANT :
@@ -168,6 +183,8 @@ class FileMover:
                 # L'opération est considérée comme réussie/idempotente.
                 # --------------------------------------------------------------
                 if src_abs == dst_final:
+                    if on_moved is not None:
+                        on_moved(seg_uid, dst_final)
                     already_in_place += 1
 
                     logger.info(
@@ -199,6 +216,14 @@ class FileMover:
                     dst_temp,
                 )
 
+                prepared.append(
+                    (
+                        src_abs,
+                        dst_temp,
+                        dst_final,
+                    )
+                )
+
                 shutil.copy2(
                     src_abs,
                     dst_temp,
@@ -207,14 +232,6 @@ class FileMover:
                 # Garantit l'écriture du fichier temporaire sur disque.
                 with open(dst_temp, "rb") as tmpf:
                     os.fsync(tmpf.fileno())
-
-                prepared.append(
-                    (
-                        src_abs,
-                        dst_temp,
-                        dst_final,
-                    )
-                )
 
             # Le volume doit être calculé avant le COMMIT,
             # puisque les sources seront supprimées ensuite.
@@ -241,6 +258,8 @@ class FileMover:
                 # Une suppression filesystem ne doit JAMAIS pouvoir supprimer
                 # le fichier de destination.
                 # --------------------------------------------------------------
+                if on_moved is not None:
+                    on_moved(uids_by_destination[dst_final], dst_final)
                 if src_abs != dst_final and src_abs.exists():
                     os.remove(src_abs)
 
@@ -261,6 +280,7 @@ class FileMover:
                 prepared=prepared,
                 already_in_place=already_in_place,
                 total_size_bytes=total_size_bytes,
+                destination_root=destination_root,
                 logger=logger,
             )
 
@@ -297,6 +317,8 @@ class FileMover:
         already_in_place: int,
         total_size_bytes: int,
         logger: LoggerProtocol | None = None,
+        *,
+        destination_root: Path = CUTMIND_BASEDIR,
     ) -> None:
         """Log un résumé coloré des fichiers déplacés."""
         logger = ensure_logger(logger, __name__)
@@ -308,7 +330,7 @@ class FileMover:
         if prepared:
             destination: Path | None = prepared[0][2].parent
         elif video.name:
-            destination = (CUTMIND_BASEDIR / sanitize(video.name)).resolve()
+            destination = (destination_root / sanitize(video.name)).resolve()
         else:
             destination = None
 

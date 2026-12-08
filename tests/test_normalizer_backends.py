@@ -90,7 +90,10 @@ class NormalizerTests(unittest.TestCase):
     def test_transformers_route(self) -> None:
         self.settings.backend = "transformers"
         model = MagicMock()
-        with patch.dict("sys.modules", {"sentence_transformers": SimpleNamespace(SentenceTransformer=model)}):
+        with patch.dict(
+            "sys.modules",
+            {"sentence_transformers": SimpleNamespace(SentenceTransformer=model), "torch": SimpleNamespace()},
+        ):
             normalizer = self.module.KeywordNormalizer("local", 0.8, "full")
         model.assert_called_once_with("local")
         self.assertIsNone(normalizer.embedding_client)

@@ -54,7 +54,6 @@ class ConfigManager:
     def _reload_all(self, logger: LoggerProtocol | None = None) -> None:
         logger = ensure_logger(logger, __name__)
         self.smartcut: YamlDict = self._load_yaml("smartcut.yaml", logger=logger)
-        self.comfyui_router: YamlDict = self._load_yaml("comfyui_router.yaml", logger=logger)
         self.enhancer_router: YamlDict = self._load_yaml("enhancer_router.yaml", logger=logger)
         # self.paths: YamlDict = self._load_yaml("paths.yaml")
         # self.keywords: YamlDict = self._load_yaml("keywords.yaml")
@@ -63,7 +62,7 @@ class ConfigManager:
     @with_child_logger
     def _ensure_defaults(self, logger: LoggerProtocol | None = None) -> None:
         logger = ensure_logger(logger, __name__)
-        for section in ("smartcut", "comfyui_router", "enhancer_router", "cutmindpaths", "keywords"):
+        for section in ("smartcut", "enhancer_router", "cutmindpaths", "keywords"):
             if not hasattr(self, section):
                 setattr(self, section, {})
         logger.debug("✅ Vérification des sections terminée (fallbacks OK).")

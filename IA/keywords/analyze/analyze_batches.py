@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 from pathlib import Path
+from typing import TYPE_CHECKING
 
-from transformers import PreTrainedModel, ProcessorMixin
+if TYPE_CHECKING:
+    from transformers import PreTrainedModel, ProcessorMixin
 
 from IA.keywords.main_gen_keywords import generate_keywords_for_segment
 from IA.keywords.utils.ai_result import AIOutputType, AIResult
@@ -31,6 +33,8 @@ def process_batches(
     prompt_name: str = "keywords",
     system_prompt: str = "system_keywords",
     logger: LoggerProtocol | None = None,
+    *,
+    prompt_text: str | None = None,
 ) -> AIResult:
     """
     Traite un segment vidéo par lots et récupère la sortie IA selon le type.
@@ -45,6 +49,7 @@ def process_batches(
             model=model,
             num_frames=len(batch_paths),
             prompt_name=prompt_name,
+            prompt_text=prompt_text,
             system_prompt=system_prompt,
             output_type=output_type,
             logger=logger,

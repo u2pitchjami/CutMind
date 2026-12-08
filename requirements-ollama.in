@@ -1,0 +1,17 @@
+# Runtime Ollama : les modèles sont exécutés par le serveur distant.
+ffmpeg-python
+ImageHash
+logger-setup
+numpy
+nvidia-ml-py3
+opencv-python
+pillow
+pydantic
+pymediainfo
+PyMySQL
+PyYAML
+python-dotenv
+requests
+rich
+scenedetect[opencv]
+StrEnum

@@ -2,14 +2,17 @@
 
 from __future__ import annotations
 
+from collections import Counter
 from math import log2
 from pathlib import Path
 import re
+from typing import TYPE_CHECKING
 
 from IA.keywords.utils.ai_result import AIResult
-from IA.keywords.utils.keyword_normalizer import KeywordNormalizer
+
+if TYPE_CHECKING:
+    from IA.keywords.utils.keyword_normalizer import KeywordNormalizer
 from shared.models.exceptions import CutMindError, ErrCode, get_step_ctx
-from shared.utils.config import TMP_FRAMES_DIR_SC
 from shared.utils.logger import LoggerProtocol, ensure_logger
 from shared.utils.settings import get_settings
 
@@ -105,32 +108,38 @@ def merge_keywords_across_batches(
     batch_outputs: list[AIResult],
     normalizer: KeywordNormalizer | None = None,
     logger: LoggerProtocol | None = None,
+    min_batch_occurrences: int = 2,
 ) -> tuple[str, list[str]]:
     """
     Fusionne plusieurs sorties AI : descriptions et mots-clés.
     Applique la normalisation si elle est fournie.
     """
     logger = ensure_logger(logger, __name__)
-    all_keywords: list[str] = []
+    occurrences: Counter[str] = Counter()
+    if min_batch_occurrences < 1:
+        raise ValueError("min_batch_occurrences doit être supérieur ou égal à 1.")
     all_descriptions: list[str] = []
     try:
         for item in batch_outputs:
             if isinstance(item, dict):
                 if "keywords" in item and isinstance(item["keywords"], list):
-                    all_keywords.extend(item["keywords"])
+                    raw_keywords = sorted({kw.strip().lower() for kw in item["keywords"] if kw.strip()})
+                    normalized = normalizer.normalize_keywords(raw_keywords) if normalizer else raw_keywords
+                    occurrences.update({kw.strip().lower() for kw in normalized if kw.strip()})
                 if "description" in item and isinstance(item["description"], str):
                     desc = item["description"].strip()
                     if desc:
                         all_descriptions.append(desc)
 
-        # 🧹 Nettoyage, déduplication
-        raw_keywords = sorted({kw.strip().lower() for kw in all_keywords if isinstance(kw, str) and kw.strip()})
-
-        # ✨ Application de la normalisation (si fourni)
-        if normalizer:
-            normalized_keywords = normalizer.normalize_keywords(raw_keywords)
-        else:
-            normalized_keywords = raw_keywords
+        threshold = 1 if len(batch_outputs) == 1 else min_batch_occurrences
+        normalized_keywords = sorted(kw for kw, count in occurrences.items() if count >= threshold)
+        logger.debug(
+            "Merge keywords : batchs=%d seuil=%d occurrences=%s conservés=%s",
+            len(batch_outputs),
+            threshold,
+            dict(sorted(occurrences.items())),
+            normalized_keywords,
+        )
 
         # 🧱 Limites de sécurité
         MAX_KEYWORDS = 50
@@ -149,7 +158,7 @@ def merge_keywords_across_batches(
         ) from exc
 
 
-def delete_frames(path: Path = Path(TMP_FRAMES_DIR_SC)) -> None:
+def delete_frames(path: Path | None = None) -> None:
     """
     delete_frames _summary_
 
@@ -158,6 +167,10 @@ def delete_frames(path: Path = Path(TMP_FRAMES_DIR_SC)) -> None:
     Args:
         path (Path, optional): _description_. Defaults to Path(TMP_FRAMES_DIR_SC).
     """
+    if path is None:
+        from shared.utils.config import TMP_FRAMES_DIR_SC
+
+        path = Path(TMP_FRAMES_DIR_SC)
     root = Path(path)
     for file in root.rglob("*.jpg"):
         try:

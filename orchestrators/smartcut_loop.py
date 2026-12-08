@@ -3,9 +3,10 @@ import time
 
 from shared.models.exceptions import CutMindError, ErrCode, get_step_ctx
 from shared.services.file_mover import FileMover
-from shared.utils.config import IMPORT_DIR_SC, OUTPUT_DIR_SC, TRASH_DIR_SC, WORK_DIR_SC
+from shared.utils.config import CUTMIND_IMPORT_QUEUE_DIR, IMPORT_DIR_SC, OUTPUT_DIR_SC, TRASH_DIR_SC, WORK_DIR_SC
 from shared.utils.logger import LoggerProtocol, ensure_logger, get_logger
 from shared.utils.trash import move_to_trash
+from smartcut.import_queue import VIDEO_EXTENSIONS, ImportQueue
 from smartcut.smartcut import multi_stage_cut
 from smartcut.smartcut_lite import lite_cut
 
@@ -21,6 +22,7 @@ def smartcut_loop() -> None:
     SMARTCUT_BATCH = settings.smartcut.batch_size
     SCAN_INTERVAL = settings.smartcut.scan_interval
     SMARTCUT_ENABLED = settings.router_orchestrator.smartcut
+    import_queue = create_import_queue(logger) if SMARTCUT_ENABLED else None
 
     back_to_imports(
         path_in=WORK_DIR_SC,
@@ -34,7 +36,8 @@ def smartcut_loop() -> None:
                 logger.info("🚫 SmartCut est désactivé dans les settings. Loop inactive.")
                 time.sleep(SCAN_INTERVAL)
             else:
-                videos, dirs = list_videos_and_dirs(IMPORT_DIR_SC)
+                blocked_name = import_queue.run_if_due() if import_queue else None
+                videos, dirs = list_videos_and_dirs(IMPORT_DIR_SC, blocked_name=blocked_name)
                 pending = len(videos) + len(dirs)
 
                 if pending == 0:
@@ -57,10 +60,31 @@ def smartcut_loop() -> None:
 # ============================================================
 # 🔁 Traitement par lot SmartCut
 # ============================================================
-def list_videos_and_dirs(directory: Path) -> tuple[list[Path], list[Path]]:
-    video_exts = (".mp4", ".mov", ".mkv", ".avi", ".wmv", ".flv", ".webm", ".mpeg", ".mpg", ".m4v")
-    videos = [p for p in directory.iterdir() if p.is_file() and p.suffix.lower() in video_exts]
-    dirs = [p for p in directory.iterdir() if p.is_dir()]
+def create_import_queue(logger: LoggerProtocol) -> ImportQueue | None:
+    if CUTMIND_IMPORT_QUEUE_DIR is None:
+        return None
+
+    from shared.utils.settings import get_settings
+
+    settings = get_settings().smartcut
+    return ImportQueue(
+        CUTMIND_IMPORT_QUEUE_DIR,
+        IMPORT_DIR_SC,
+        WORK_DIR_SC / ".import-queue.json",
+        settings.import_queue_ratio,
+        settings.import_queue_start_hour,
+        logger,
+        min_free_bytes=int(settings.import_queue_min_free_gb * 1_000_000_000),
+    )
+
+
+def list_videos_and_dirs(directory: Path, *, blocked_name: str | None = None) -> tuple[list[Path], list[Path]]:
+    videos, dirs = [], []
+    for path in directory.iterdir():
+        if path.is_dir():
+            dirs.append(path)
+        elif path.name != blocked_name and path.suffix.lower() in VIDEO_EXTENSIONS and path.is_file():
+            videos.append(path)
     return videos, dirs
 
 

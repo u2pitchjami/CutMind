@@ -33,3 +33,16 @@ Si les données sont complètes :
 
 Le segment passe ensuite au check habituel. Cette commande ne déplace pas le
 segment vers une autre vidéo.
+
+## `regen_ia` : relancer l’analyse IA
+
+- `pipeline_target = IA` : le segment repart directement vers l’analyse IA,
+  sans repasser par l’enhancement.
+- La description est vidée, les associations de mots-clés sont supprimées et
+  la confidence est remise à `0.0`, même si le CSV contient d’autres valeurs.
+- La catégorie du CSV est enregistrée, y compris si elle a été modifiée ou vidée.
+- Le statut déjà enregistré en base est conservé ; la colonne `status` est ignorée
+  pour cette commande.
+- Le segment reste dans sa vidéo et l’action est inscrite au journal d’import CSV.
+
+L’analyse sera exécutée par l’orchestrateur selon les horaires et réglages habituels.

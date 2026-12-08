@@ -28,6 +28,7 @@ from shared.models.exceptions import CutMindError, ErrCode, get_step_ctx
 from shared.services.video_preparation import VideoPrepared
 from shared.status_orchestrator.statuses import OrchestratorStatus
 from shared.utils.logger import get_logger
+from shared.utils.settings import get_settings
 from video_enhancer.models_cr.processed_segment import ProcessedSegment
 
 
@@ -1004,14 +1005,22 @@ class CutMindRepository:
 
     def get_active_videos(
         self,
+        *,
+        pipeline_targets: Sequence[str] | None = None,
+        pending_validation_prefixes: Sequence[str] = (),
     ) -> list[Video]:
         """
         Retourne les vidéos pouvant avancer automatiquement :
 
         - au moins un segment actif
+        - si pipeline_targets est fourni, une cible parmi celles autorisées
 
         """
+        if pipeline_targets is not None and not pipeline_targets and not pending_validation_prefixes:
+            return []
+
         try:
+            excluded_targets = get_settings().router_orchestrator.excluded_pipeline_targets
             query = """
                 SELECT v.*
                 FROM videos v
@@ -1020,12 +1029,45 @@ class CutMindRepository:
                     FROM segments s
                     WHERE s.video_id = v.id
                     AND s.pipeline_target IS NOT NULL
-                    AND s.pipeline_target NOT IN ('CUT_VALIDATION', 'VALIDATION', 'IA_error', 'ERROR')
                 )
             """
-            rows = self._fetch_all(
-                query,
-            )
+            params: tuple[str, ...] = ()
+            if excluded_targets:
+                excluded_placeholders = ", ".join("%s" for _ in excluded_targets)
+                query = query.replace(
+                    "AND s.pipeline_target IS NOT NULL",
+                    f"AND s.pipeline_target IS NOT NULL AND s.pipeline_target NOT IN ({excluded_placeholders})",
+                )
+                params = tuple(excluded_targets)
+            if pipeline_targets is not None:
+                if pipeline_targets:
+                    placeholders = ", ".join("%s" for _ in pipeline_targets)
+                    query = query.replace(
+                        "AND s.pipeline_target IS NOT NULL",
+                        f"AND s.pipeline_target IN ({placeholders})",
+                    )
+                    params = (*pipeline_targets, *params)
+                else:
+                    query = "SELECT v.* FROM videos v WHERE FALSE"
+                    params = ()
+            if pending_validation_prefixes:
+                path_matches = " OR ".join(
+                    "LEFT(BINARY s.output_path, LENGTH(%s)) = BINARY %s" for _ in pending_validation_prefixes
+                )
+                query += f"""
+                    OR EXISTS (
+                        SELECT 1 FROM segments s
+                        WHERE s.video_id = v.id
+                        AND s.pipeline_target = %s
+                        AND ({path_matches})
+                    )
+                """
+                params = (
+                    *params,
+                    OrchestratorStatus.SEGMENT_PENDING_CHECK,
+                    *(value for prefix in pending_validation_prefixes for value in (prefix, prefix)),
+                )
+            rows = self._fetch_all(query, params)
 
             return [Video.from_row(row) for row in rows]
 

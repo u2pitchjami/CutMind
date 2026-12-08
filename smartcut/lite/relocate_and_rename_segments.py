@@ -12,6 +12,7 @@ from shared.models.exceptions import CutMindError, ErrCode, get_step_ctx
 from shared.status_orchestrator.statuses import OrchestratorStatus
 from shared.utils.config import POST_CUT_DIR_SC
 from shared.utils.logger import LoggerProtocol, ensure_logger
+from shared.utils.settings import get_settings
 
 
 def relocate_and_rename_segments(
@@ -22,6 +23,7 @@ def relocate_and_rename_segments(
     """
     logger = ensure_logger(logger, __name__)
     repo = CutMindRepository()
+    validation_cut_auto = get_settings().smartcut.validation_cut_auto
     output_dir = output_dir / Path(session.name)
     output_dir.mkdir(parents=True, exist_ok=True)
     for _, seg in enumerate(session.segments, start=1):
@@ -35,8 +37,14 @@ def relocate_and_rename_segments(
             # Nouveau nom prédictif
             seg.filename_predicted = f"seg_{seg.id:04d}_{seg.uid}.mp4"
             seg.output_path = str(output_dir / seg.filename_predicted)
-            seg.status = OrchestratorStatus.SEGMENT_CUT_DONE
-            seg.pipeline_target = OrchestratorStatus.SEGMENT_IN_CUT_VALIDATION
+            seg.status = (
+                OrchestratorStatus.SEGMENT_CUT_VALIDATED if validation_cut_auto else OrchestratorStatus.SEGMENT_CUT_DONE
+            )
+            seg.pipeline_target = (
+                OrchestratorStatus.SEGMENT_TO_ENHANCE
+                if validation_cut_auto
+                else OrchestratorStatus.SEGMENT_IN_CUT_VALIDATION
+            )
             dest = Path(seg.output_path)
 
             # Déplacement

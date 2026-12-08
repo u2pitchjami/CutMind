@@ -1,13 +1,10 @@
-""" """
-
 from __future__ import annotations
 
 from pathlib import Path
+from typing import TYPE_CHECKING
 
-from transformers import (
-    PreTrainedModel,
-    ProcessorMixin,
-)
+if TYPE_CHECKING:
+    from transformers import PreTrainedModel, ProcessorMixin
 
 from IA.keywords.utils.ai_result import AIOutputType, AIResult
 from shared.models.exceptions import CutMindError, ErrCode, get_step_ctx
@@ -25,6 +22,8 @@ def generate_keywords_for_segment(
     prompt_name: str = "keywords",
     system_prompt: str = "system_keywords",
     logger: LoggerProtocol | None = None,
+    *,
+    prompt_text: str | None = None,
 ) -> AIResult:
     """
     Génère et fusionne les mots-clés à partir de plusieurs frames d'un segment.
@@ -40,6 +39,7 @@ def generate_keywords_for_segment(
                 num_frames,
                 output_type,
                 prompt_name=prompt_name,
+                prompt_text=prompt_text,
                 system_prompt=system_prompt,
                 logger=logger,
             )
@@ -54,6 +54,7 @@ def generate_keywords_for_segment(
             segment_id,
             num_frames,
             prompt_name=prompt_name,
+            prompt_text=prompt_text,
             system_prompt=system_prompt,
             output_type=output_type,
             logger=logger,

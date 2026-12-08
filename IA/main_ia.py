@@ -1,13 +1,17 @@
+from __future__ import annotations
+
 # check/check_enhanced_segments.py
+import os
+from typing import TYPE_CHECKING
 
-
-from transformers import PreTrainedModel, ProcessorMixin
+if TYPE_CHECKING:
+    from transformers import PreTrainedModel, ProcessorMixin
 
 from check.histo.processing_checks import evaluate_ia_output
 from check.histo.processing_log import processing_step
 from db.repository import CutMindRepository
 from IA.keywords.IA_analyze import analyze_IA
-from IA.keywords.prep.load_model import load_and_batches
+from IA.keywords.ia_models import CategoryMismatchError
 from IA.keywords.prep.prep_analyze import cleanup_temp
 from IA.keywords.utils.ai_result import AIResult
 from IA.keywords.utils.analyze_torch_utils import (
@@ -15,7 +19,6 @@ from IA.keywords.utils.analyze_torch_utils import (
     release_gpu_memory,
     vram_gpu,
 )
-from IA.keywords.utils.keyword_normalizer import KeywordNormalizer
 from shared.models.db_models import Segment, Video
 from shared.models.exceptions import CutMindError, ErrCode, get_step_ctx
 from shared.models.timer_manager import Timer
@@ -51,7 +54,6 @@ class IAWorker:
         self.segments = segments
         self.repo = CutMindRepository()
         self.model_manager = ModelManager()
-        self.free_gb, self.total_gb = vram_gpu()
         self.processor = None
         self.model = None
         self.model_name = None
@@ -70,9 +72,6 @@ class IAWorker:
         """
         settings = get_settings()
 
-        model_name_key = settings.keyword_normalizer.model_name_key
-        mode = settings.keyword_normalizer.mode
-        similarity_threshold = settings.keyword_normalizer.similarity_threshold
         min_frames = settings.analyse_segment.min_frames_per_batch
         max_frames = settings.analyse_segment.max_frames_per_batch
 
@@ -100,11 +99,20 @@ class IAWorker:
             # -------------------------------------------------
 
             if settings.generate_keywords.backend == "ollama":
+                if os.getenv("OLLAMA_GPU_GUARD", "false").lower() in {"true", "1", "yes"}:
+                    if not guard_gpu_or_requeue(min_required_mb=None, logger=self.logger):
+                        self.logger.warning("GPU occupé ou mesures indisponibles : cycle Ollama différé.")
+                        return 0
                 self.model_name = settings.generate_keywords.ollama_model
                 self.model_precision = "ollama"
                 self.batch_size = settings.generate_keywords.ollama_batch_size
                 self.logger.info("Moteur Ollama : modèle=%s, images/appel=%d", self.model_name, self.batch_size)
             else:
+                from IA.keywords.utils.optional_dependencies import require_transformers
+
+                require_transformers()
+                from IA.keywords.prep.load_model import load_and_batches
+
                 free_gb, total_gb = vram_gpu()
 
                 self.logger.debug(
@@ -165,25 +173,47 @@ class IAWorker:
                             f"Traitement du segment : {seg.filename_predicted}",
                             self.logger,
                         ):
-                            (
-                                seg.description,
-                                seg.category,
-                                seg.keywords,
-                                seg.quality_score,
-                                seg.rating,
-                                seg.hashes,
-                            ) = analyze_IA(
-                                seg=seg,
-                                processor=self.processor,
-                                model=self.model,
-                                model_precision=self.model_precision,
-                                model_name=self.model_name,
-                                batch_size=self.batch_size,
-                                min_frames=min_frames,
-                                max_frames=max_frames,
-                                force=False,
-                                logger=self.logger,
-                            )
+                            try:
+                                (
+                                    seg.description,
+                                    seg.category,
+                                    seg.keywords,
+                                    seg.quality_score,
+                                    seg.rating,
+                                    seg.hashes,
+                                    category_match,
+                                ) = analyze_IA(
+                                    seg=seg,
+                                    processor=self.processor,
+                                    model=self.model,
+                                    model_precision=self.model_precision,
+                                    model_name=self.model_name,
+                                    batch_size=self.batch_size,
+                                    min_frames=min_frames,
+                                    max_frames=max_frames,
+                                    force=False,
+                                    logger=self.logger,
+                                )
+                            except CategoryMismatchError as err:
+                                self.record_ia_failure(seg)
+                                history.status = "partial"
+                                history.message = str(err)
+                                self.logger.warning("Segment %s : %s", seg.id, err)
+                                self.log_ai_summary(
+                                    {
+                                        "category": err.expected_category,
+                                        "category_match": False,
+                                    }
+                                )
+                                continue
+                            except CutMindError as err:
+                                if err.code != ErrCode.IAERROR:
+                                    raise
+                                self.record_ia_failure(seg)
+                                history.status = "error"
+                                history.message = str(err)
+                                self.logger.warning("Segment %s : %s. Passage au segment suivant.", seg.id, err)
+                                continue
 
                             self.logger.debug(
                                 "Résultat IA : description=%s, category=%s, keywords=%s, rating=%s",
@@ -199,6 +229,8 @@ class IAWorker:
                                 "quality_rating": seg.quality_score,
                                 "interest_rating": seg.rating,
                             }
+                            if category_match is not None:
+                                response["category_match"] = category_match
 
                             if not seg.category:
                                 history.status = "partial"
@@ -236,22 +268,6 @@ class IAWorker:
                                 )
 
                             if seg.keywords:
-                                normalizer = KeywordNormalizer(
-                                    model_name=model_name_key,
-                                    threshold=similarity_threshold,
-                                    mode=mode,
-                                    logger=self.logger,
-                                )
-
-                                seg.keywords = normalizer.normalize_keywords(
-                                    seg.keywords,
-                                )
-
-                                self.logger.debug(
-                                    "Keywords normalisés : %s",
-                                    seg.keywords,
-                                )
-
                                 self.repo.insert_keywords_standalone(
                                     segment_id=seg.id,
                                     keywords=seg.keywords,
@@ -278,13 +294,14 @@ class IAWorker:
                                 self.record_ia_failure(seg)
                             self.log_ai_summary(response)
 
-                    free_gb, total_gb = vram_gpu()
+                    if settings.generate_keywords.backend == "transformers":
+                        free_gb, total_gb = vram_gpu()
 
-                    self.logger.debug(
-                        "📊 VRAM après segment : %.2f Go / %.2f Go",
-                        free_gb,
-                        total_gb,
-                    )
+                        self.logger.debug(
+                            "📊 VRAM après segment : %.2f Go / %.2f Go",
+                            free_gb,
+                            total_gb,
+                        )
 
         except CutMindError as err:
             if current_segment is not None:
@@ -423,6 +440,9 @@ class IAWorker:
             return ", ".join(cleaned), COLOR_GREEN
 
         category, category_color = format_value(response.get("category"))
+        category_match = response.get("category_match")
+        match_label = "N/A" if category_match is None else str(category_match).lower()
+        match_color = COLOR_GREEN if category_match is True else COLOR_RED
         description, description_color = format_value(response.get("description"))
         keywords, keywords_color = format_keywords(response.get("keywords"))
         quality, quality_color = format_value(response.get("quality_rating"))
@@ -439,6 +459,14 @@ class IAWorker:
             COLOR_BLUE,
             category_color,
             category,
+            COLOR_RESET,
+        )
+
+        self.logger.info(
+            "%s📌 category_match : %s%s%s",
+            COLOR_BLUE,
+            match_color,
+            match_label,
             COLOR_RESET,
         )
 

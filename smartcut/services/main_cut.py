@@ -41,6 +41,7 @@ class CutWorker:
         """
         settings = get_settings()
         PURGE_DAYS = settings.smartcut.purge_days
+        validation_cut_auto = settings.smartcut.validation_cut_auto
         cut_requests = []
 
         for seg in self.segments:
@@ -99,14 +100,25 @@ class CutWorker:
                         ctx={"segment_id": seg.id},
                     )
                 src_path = Path(seg.output_path)
-                seg.status = OrchestratorStatus.SEGMENT_CUT_DONE
-                seg.pipeline_target = OrchestratorStatus.SEGMENT_IN_CUT_VALIDATION
                 seg.predict_filename(base_dir=POST_CUT_DIR_SC, folder_name=self.video.name)
-                self.repo.update_segment_validation(seg)
-                # post_cut_path = Path(POST_CUT_DIR_SC) / self.video.name / Path(seg.output_path).name
                 self.file_mover.safe_replace(src=src_path, dst=Path(seg.output_path), logger=self.logger)
+                seg.status = (
+                    OrchestratorStatus.SEGMENT_CUT_VALIDATED
+                    if validation_cut_auto
+                    else OrchestratorStatus.SEGMENT_CUT_DONE
+                )
+                seg.pipeline_target = (
+                    OrchestratorStatus.SEGMENT_TO_ENHANCE
+                    if validation_cut_auto
+                    else OrchestratorStatus.SEGMENT_IN_CUT_VALIDATION
+                )
+                self.repo.update_segment_validation(seg)
 
-            self.video.status = OrchestratorStatus.VIDEO_CUT_DONE
+            self.video.status = (
+                OrchestratorStatus.VIDEO_READY_FOR_ENHANCEMENT
+                if validation_cut_auto
+                else OrchestratorStatus.VIDEO_CUT_DONE
+            )
             self.repo.update_video(self.video)
             self.logger.info("🎉 Tous les segments ont été coupés.")
 

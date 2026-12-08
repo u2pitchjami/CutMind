@@ -14,6 +14,7 @@ from typing import Any
 from PIL import Image
 import requests
 
+from IA.keywords.frames.batch_frames import sorted_batch_frames
 from IA.keywords.utils.ai_result import AIOutputType, AIResult
 from IA.keywords.utils.parse_output import parse_json_ai_output
 from shared.models.exceptions import CutMindError, ErrCode, get_step_ctx
@@ -23,11 +24,20 @@ from shared.utils.settings import get_settings
 
 
 def output_schema(output_type: AIOutputType) -> dict[str, Any]:
-    if output_type == AIOutputType.SCENE_ANALYSIS:
+    if output_type in (
+        AIOutputType.SCENE_ANALYSIS,
+        AIOutputType.KEYWORD_ANALYSIS,
+        AIOutputType.FORCED_CATEGORY_KEYWORDS,
+    ):
         properties = {
             "description": {"type": "string"},
             "category": {"type": ["string", "null"]},
-            "keywords": {"type": "array", "items": {"type": "string"}},
+            "keywords": {
+                "type": "array",
+                "items": {"type": "string"},
+                "maxItems": 10,
+                "uniqueItems": True,
+            },
         }
     elif output_type == AIOutputType.SCENE_RATING:
         properties = {
@@ -36,7 +46,26 @@ def output_schema(output_type: AIOutputType) -> dict[str, Any]:
         }
     else:
         raise ValueError(f"Type de sortie IA inconnu : {output_type}")
-    return {"type": "object", "properties": properties, "required": list(properties), "additionalProperties": False}
+    required = list(properties)
+    if output_type in (AIOutputType.SCENE_ANALYSIS, AIOutputType.KEYWORD_ANALYSIS):
+        properties["category_match"] = {"type": "boolean"}
+    if output_type == AIOutputType.SCENE_ANALYSIS:
+        evidence_properties = {
+            "observations": {"type": "array", "items": {"type": "string"}},
+            "evidence_type": {"type": "string"},
+            "alternative_categories": {"type": "array", "items": {"type": "string"}},
+            "uncertainties": {"type": "array", "items": {"type": "string"}},
+        }
+        properties["evidence"] = {
+            "type": "object",
+            "properties": evidence_properties,
+            "required": list(evidence_properties),
+            "additionalProperties": False,
+        }
+        required.remove("keywords")
+    elif output_type == AIOutputType.KEYWORD_ANALYSIS:
+        required = list(properties)
+    return {"type": "object", "properties": properties, "required": required, "additionalProperties": False}
 
 
 def save_truncated_response(data: dict[str, Any], metadata: dict[str, Any], logger: LoggerProtocol) -> Path | None:
@@ -91,12 +120,14 @@ def generate_keywords_with_ollama(
     prompt_name: str = "keywords",
     system_prompt: str = "system_keywords",
     logger: LoggerProtocol | None = None,
+    *,
+    prompt_text: str | None = None,
 ) -> AIResult:
     logger = ensure_logger(logger, __name__)
     settings = get_settings().generate_keywords
     context = {"backend": "ollama", "model": settings.ollama_model, "segment_id": segment_id}
     try:
-        paths = sorted(frame_dir.glob(f"{segment_id}_*.jpg"))[:num_frames] if num_frames > 0 else []
+        paths = sorted_batch_frames(frame_dir, segment_id)[:num_frames] if num_frames > 0 else []
         if not paths:
             raise CutMindError("Aucune frame pour le segment en cours.", code=ErrCode.NOFILE)
 
@@ -109,15 +140,17 @@ def generate_keywords_with_ollama(
                 image.save(buffer, format="JPEG", quality=95)
                 images.append(base64.b64encode(buffer.getvalue()).decode("ascii"))
 
+        user_prompt = PROMPTS[prompt_name] if prompt_text is None else prompt_text
+        schema = output_schema(output_type)
         payload = {
             "model": settings.ollama_model,
             "messages": [
                 {"role": "system", "content": PROMPTS[system_prompt]},
-                {"role": "user", "content": PROMPTS[prompt_name], "images": images},
+                {"role": "user", "content": user_prompt, "images": images},
             ],
             "stream": False,
             "think": settings.ollama_think,
-            "format": output_schema(output_type),
+            "format": schema,
             "keep_alive": settings.ollama_keep_alive,
             "options": {
                 "num_ctx": settings.ollama_num_ctx,
@@ -200,8 +233,8 @@ def generate_keywords_with_ollama(
         if not isinstance(content, str) or not content.strip():
             raise ValueError("Réponse Ollama vide ou sans message.content.")
         result = parse_json_ai_output(content, output_type)
-        required = output_schema(output_type)["required"]
-        if any(key not in result or (key != "category" and result.get(key) is None) for key in required):
+        required = schema["required"]
+        if any(key not in result for key in required):
             raise ValueError("Réponse Ollama ne contenant pas tous les champs attendus.")
         logger.info(
             "Ollama modèle=%s images=%d durée=%.2fs tokens entrée=%s sortie=%s",

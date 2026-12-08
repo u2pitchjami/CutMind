@@ -154,3 +154,32 @@ class ManualValidationTests(unittest.TestCase):
         self.assertEqual(data["description"], "description corrigée")
         self.assertEqual(data["pipeline_target"], "TO_IA")
         self.step.assert_not_called()
+
+    def test_regen_ia_resets_metadata_and_uses_csv_category(self) -> None:
+        for csv_category in ("", "autre catégorie"):
+            with self.subTest(category=csv_category):
+                self.repo.reset_mock()
+                self.row.update(action=" ReGeN_IA ", category=csv_category, status="validated")
+                result = self.process()
+                assert result is not None
+                data, diffs = result
+                self.assertEqual(data["pipeline_target"], OrchestratorStatus.SEGMENT_TO_IA)
+                self.assertEqual(data["status"], self.segment.status)
+                self.assertEqual(data["category"], csv_category)
+                self.assertEqual(data["description"], "")
+                self.assertEqual(data["keywords"], [])
+                self.assertEqual(data["confidence"], 0.0)
+                self.assertEqual(data["video_id"], self.video.id)
+                for field in ("description", "keywords", "confidence", "pipeline_target"):
+                    self.assertIn(field, diffs)
+                self.assertIn("category", diffs)
+                self.assertEqual(self.logs[-1]["action"], "regen_ia")
+        self.assertEqual(self.stats.updated, 2)
+        self.assertEqual(self.stats.errors, 0)
+
+    def test_regen_ia_does_not_count_implicit_rework_twice(self) -> None:
+        self.row.update(action="regen_ia", description="", keywords="", confidence="0")
+        self.process()
+        self.assertEqual(self.stats.updated, 1)
+        self.assertEqual(len(self.logs), 1)
+        self.assertEqual(self.logs[0]["action"], "regen_ia")
