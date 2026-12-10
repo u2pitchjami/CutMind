@@ -5,6 +5,7 @@ from __future__ import annotations
 from datetime import datetime
 from pathlib import Path
 import shutil
+from uuid import uuid4
 
 from shared.models.exceptions import CutMindError, ErrCode, get_step_ctx
 from shared.utils.logger import LoggerProtocol, ensure_logger
@@ -101,6 +102,13 @@ def move_to_trash(file_path: Path, trash_root: Path) -> Path:
         date_dir.mkdir(parents=True, exist_ok=True)
 
         dest_path = date_dir / file_path.name
+        if file_path.absolute() == dest_path.absolute():
+            return dest_path
+        if dest_path.exists() or dest_path.is_symlink():
+            suffix = "" if file_path.is_dir() else file_path.suffix
+            stem = file_path.name if not suffix else file_path.stem
+            dest_path = date_dir / f"{stem}-{uuid4().hex}{suffix}"
+
         shutil.move(str(file_path), dest_path)
         return dest_path
 
